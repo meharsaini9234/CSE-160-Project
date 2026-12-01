@@ -639,6 +639,8 @@ implementation{
                 c->waiting = FALSE;
                 changeState(c, ST_ESTABLISHED);
                 dbg(TRANSPORT_CHANNEL, "node=%u ESTABLISHED server peer=%u\n", TOS_NODE_ID, packet->src);
+                //notify socket layer that an incomin connection is established
+                signal MidTransport.connected(c->remoteAddress, c->localPort, c->remotePort);
             }
             return;
         }
