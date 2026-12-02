@@ -103,6 +103,16 @@ implementation{
                 signal CommandHandler.setExpectTransfer(((uint16_t)buff[0] << 8) | buff[1], buff[2], buff[3], ((uint16_t)buff[4] << 8) | buff[5]);
                 break;
 
+            case CMD_STREAM_CLIENT:
+                dbg(COMMAND_CHANNEL, "Command Type: Stream Client\n");
+                signal CommandHandler.setStreamClient(((uint16_t)buff[0] << 8) | buff[1], buff[2], buff[3], buff[4]);
+                break;
+
+            case CMD_STREAM_START:
+                dbg(COMMAND_CHANNEL, "Command Type: Stream Start\n");
+                signal CommandHandler.setStreamStart(buff[0]);
+                break;
+
             default:
                 dbg(COMMAND_CHANNEL, "CMD_ERROR: \"%d\" does not match any known commands.\n", msg->id);
                 break;

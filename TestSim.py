@@ -20,6 +20,8 @@ class TestSim:
     CMD_PAUSE_RECEIVER = 10
     CMD_RESUME_RECEIVER = 11
     CMD_EXPECT_TRANSFER = 12
+    CMD_STREAM_CLIENT = 13
+    CMD_STREAM_START = 14
     TCP_MAX_TRANSFER = 65033
 
     # CHANNELS - see includes/channels.h
@@ -181,7 +183,29 @@ class TestSim:
         payload = "".join([chr((clientAddress >> 8) & 0xFF), chr(clientAddress & 0xFF), chr(serverPort), chr(clientPort), chr((expectedBytes >> 8) & 0xFF), chr(expectedBytes & 0xFF)])
         self.sendCMD(self.CMD_EXPECT_TRANSFER, receiverAddress, payload)
 
-    
+    def cmdStreamServer(self, node, port):
+        self.cmdTestServer(node, port)
+
+
+    def cmdStreamClient(self, node, localPort, serverNode, serverPort, tag):
+        if not (1 <= serverNode <= 65534):
+            raise ValueError("Invalid server address")
+        if not (1 <= localPort <= 254):
+            raise ValueError("Invalid local port")
+        if not (1 <= serverPort <= 254):
+            raise ValueError("Invalid server port")
+        if len(tag) != 1 or not (32 <= ord(tag) <= 126):
+            raise ValueError("Tag must be one printable character")
+
+        payload = "".join([chr((serverNode >> 8) & 0xFF), chr(serverNode & 0xFF), chr(localPort), chr(serverPort), tag])
+
+        self.sendCMD(self.CMD_STREAM_CLIENT, node, payload)
+
+
+    def cmdStreamStart(self, node, localPort):
+        if not (1 <= localPort <= 254):
+            raise ValueError("Invalid local port")
+        self.sendCMD(self.CMD_STREAM_START, node,chr(localPort))
 
 def main():
     s = TestSim()

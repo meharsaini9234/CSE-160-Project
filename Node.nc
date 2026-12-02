@@ -35,6 +35,9 @@ module Node {
 
 implementation {
    #define TCP_VERBOSE_APP 1
+   #define STREAM_MESSAGE_SIZE 256
+   #define STREAM_WRITE_SIZE 31
+   #define STREAM_READ_SIZE 7
 
    pack sendPackage;
    uint16_t pingSequence = 0;
@@ -44,22 +47,57 @@ implementation {
    typedef struct{
       bool used;
       socket_t fd;
+
       uint8_t localPort;
       uint16_t remoteAddress;
       uint8_t remotePort;
+
+      uint8_t tag;
+      bool started;
+      bool closing;
+      bool established;
+
+
       uint16_t bytesWritten;
       uint16_t bytesRead;
+      uint16_t mismatches;
    }stream_client_t;
 
    typedef struct{
       bool used;
       socket_t fd;
       bool paused;
+
       uint16_t bytesReceived;
+      uint16_t bytesEchoed;
+
+      uint8_t pendingEcho[STREAM_READ_SIZE];
+      uint8_t pendingLength;
+      uint8_t pendingOffset;
    }stream_server_t;
 
    stream_client_t clients[2];
    stream_server_t servers[2];
+
+   uint8_t generateMessageByte(uint8_t tag, uint16_t offset){
+      if(offset == 0){
+         return '[';
+      }
+
+      if(offset == 1){
+         return tag;
+      }
+
+      if(offset == 2){
+         return ']';
+      }
+
+      if(offset == STREAM_MESSAGE_SIZE - 1){
+         return '\n';
+      }
+
+      return 'A' + ((offset - 3) % 26);
+   }
 
    // Prototypes
    void makePack(
@@ -217,16 +255,16 @@ implementation {
       dbg(TRANSPORT_CHANNEL, "node=%u LISTEN fd=%u port=%u\n", TOS_NODE_ID, listenerFd, listenPort);
    }
 
-   event void CommandHandler.setTestClient(
-      uint16_t serverAddress,
-      uint8_t srcPort,
-      uint8_t destPort,
-      uint16_t transferBytes){
-
+   void createStreamClient( uint16_t serverAddress, uint8_t srcPort, uint8_t destPort, uint8_t tag){
       uint8_t i;
       int16_t fd;
+
       socket_addr_t localAddr;
       socket_addr_t remoteAddr;
+
+      if(tag < 32 || tag > 126){
+        return;
+      }
 
       for(i = 0; i < 2; i++){
          if(!clients[i].used){
@@ -235,13 +273,14 @@ implementation {
       }
 
       if(i == 2){
-         return;
+        dbg(TRANSPORT_CHANNEL, "node=%u CLIENT_TABLE_FULL\n", TOS_NODE_ID);
+        return;
       }
 
       fd = call Transport.socket();
 
       if(fd < 0){
-         return;
+        return;
       }
 
       localAddr.addr = TOS_NODE_ID;
@@ -262,124 +301,48 @@ implementation {
 
       clients[i].used = TRUE;
       clients[i].fd = fd;
+
       clients[i].localPort = srcPort;
       clients[i].remoteAddress = serverAddress;
       clients[i].remotePort = destPort;
+
+      clients[i].tag = tag;
+
+      clients[i].started = FALSE;
+      clients[i].closing = FALSE;
+      clients[i].established = FALSE;
+
       clients[i].bytesWritten = 0;
       clients[i].bytesRead = 0;
+      clients[i].mismatches = 0;
 
-      dbg(TRANSPORT_CHANNEL, "node=%u CONNECT fd=%u remote=%u:%u\n",TOS_NODE_ID, fd, serverAddress, destPort);
+      dbg(TRANSPORT_CHANNEL, "node=%u fd=%u CLIENT_CREATED " "localPort=%u remote=%u:%u tag=%c\n", TOS_NODE_ID, fd, srcPort, serverAddress, destPort, tag);
    }
-   
-   task void consumeTestData(){
-      uint8_t slot;
-      uint8_t buffer[11];
-      uint8_t count;
+
+   event void CommandHandler.setTestClient(uint16_t serverAddress, uint8_t srcPort, uint8_t destPort, uint16_t transferBytes){
+      createStreamClient(serverAddress, srcPort, destPort, 'A' + ((TOS_NODE_ID + srcPort) % 26));
+   }
+
+
+   event void CommandHandler.setStreamClient(uint16_t serverAddress, uint8_t srcPort, uint8_t destPort, uint8_t tag){
+      createStreamClient(serverAddress, srcPort, destPort, tag);
+   }
+
+
+   event void CommandHandler.setStreamStart(uint8_t localPort){
       uint8_t i;
-      uint8_t expected;
-      uint8_t readSomething = FALSE;
 
-      for(slot = 0; slot < 2; slot++){
-         test_receiver_t* r = &testReceivers[slot];
+      for(i = 0; i < 2; i++){
+         if(clients[i].used && clients[i].localPort == localPort && !clients[i].closing){
+            clients[i].started = TRUE;
 
-         if(!r->used || r->paused){
-            continue;
+            dbg(TRANSPORT_CHANNEL, "node=%u fd=%u STREAM_START " "localPort=%u tag=%c\n", TOS_NODE_ID, clients[i].fd, localPort, clients[i].tag);
+            return;
          }
-
-         count = call MidTransport.read(r->remoteAddress, r->localPort, r->remotePort, buffer, sizeof(buffer));
-
-         if(count == 0){
-            if(r->failed){
-               dbg(TRANSPORT_CHANNEL, "node=%u APP_RECEIVER_RELEASED consumed=%u\n", TOS_NODE_ID, r->consumed);
-               reportTestResult(r);
-               r->used = FALSE;
-            }
-            continue;
-         }
-
-         readSomething = TRUE;
-
-         for(i = 0; i < count; i++){
-            expected = (uint8_t)(r->consumed % 256);
-
-            if(buffer[i] != expected){
-               r->mismatches++;
-               dbg(TRANSPORT_CHANNEL, "node=%u DATA_MISMATCH peer=%u offset=%u got=%u expected=%u\n", TOS_NODE_ID, r->remoteAddress, r->consumed, buffer[i], expected);
-            }
-            r->consumed++;
-        }
-         #if TCP_VERBOSE_APP
-         dbg(TRANSPORT_CHANNEL, "node=%u conn=%u:%u->%u:%u APP_CONSUMED total=%u expected=%u mismatches=%u\n", TOS_NODE_ID, TOS_NODE_ID, r->localPort, r->remoteAddress, r->remotePort, r->consumed, r->expectedBytes, r->mismatches);
-         #endif
-      }
-
-
-      if(readSomething){
-         post consumeTestData();
-      }
-   }
- 
-   task void produceTestData(){
-      uint8_t buffer[11];
-      uint8_t requested;
-      uint8_t accepted;
-      uint8_t i;
-      uint8_t batch;
-      uint16_t remaining;
-      uint8_t bufferFull = FALSE;
-
-      if(!testActive || !testEstablished){
-         return;
-      }
-
-      for(batch = 0; batch < 8; batch++){
-         if(testAccepted >= testTransferBytes){
-            break;
-          }
-
-         remaining = testTransferBytes - testAccepted;
-
-         requested = remaining > sizeof(buffer) ? sizeof(buffer) : (uint8_t)remaining;
-
-         for(i = 0; i < requested; i++){
-            buffer[i] = (uint8_t)((testAccepted + i) % 256);
-         }
-
-         accepted = call MidTransport.write(testRemoteAddress, testLocalPort, testRemotePort, buffer, requested);
-
-         if(accepted == 0){
-            bufferFull = TRUE;
-            break;
-         }
-
-         testAccepted += accepted;
-
-         #if TCP_VERBOSE_APP
-            dbg(TRANSPORT_CHANNEL, "node=%u conn=%u:%u->%u:%u APP_WRITE accepted=%u total=%u expected=%u\n", TOS_NODE_ID, TOS_NODE_ID, testLocalPort, testRemoteAddress, testRemotePort, accepted, testAccepted, testTransferBytes);
-         #endif
-         
-         if(accepted < requested){
-            bufferFull = TRUE;
-            break;
-         }
-      }
-
-      if(testAccepted == testTransferBytes){
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_ALL_BYTES_ACCEPTED total=%u\n", TOS_NODE_ID, testAccepted);
-         testActive = FALSE;
-         return;
-      }
-
-      if(!bufferFull){
-          post produceTestData();
       }
    }
 
-   event void CommandHandler.setClientClose(
-      uint16_t serverAddress,
-      uint8_t srcPort,
-      uint8_t destPort){
-
+   event void CommandHandler.setClientClose(uint16_t serverAddress, uint8_t srcPort, uint8_t destPort){  
       uint8_t i;
 
       for(i = 0; i < 2; i++){
@@ -403,23 +366,189 @@ implementation {
 
    event void CommandHandler.setAppClient() {}
 
+   void serviceClient(stream_client_t* client){
+      uint8_t writeBuffer[STREAM_WRITE_SIZE];
+      uint8_t readBuffer[STREAM_READ_SIZE];
+
+      uint8_t requested;
+      uint8_t i;
+      uint8_t expected;
+
+      uint16_t remaining;
+
+      int16_t written;
+      int16_t received;
+      int16_t state;
+
+      if(!client->used){
+         return;
+      }
+
+      state = call Transport.status(client->fd);
+
+      if(state == SOCK_CONNECTED && !client->established){
+         client->established = TRUE;
+         dbg(TRANSPORT_CHANNEL, "node=%u fd=%u CLIENT_ESTABLISHED localPort=%u remote=%u:%u tag=%c\n", TOS_NODE_ID, client->fd, client->localPort, client->remoteAddress, client->remotePort, client->tag);
+      }
+
+      if(state == SOCK_FAILED){
+         dbg(TRANSPORT_CHANNEL, "node=%u fd=%u CONNECTION_FAILED\n", TOS_NODE_ID, client->fd);
+
+         call Transport.close(client->fd);
+         client->used = FALSE;
+         return;
+      }
+
+      if(state == SOCKET_ERR_BAD_FD){
+
+         if(client->closing && client->bytesWritten == STREAM_MESSAGE_SIZE && client->bytesRead == STREAM_MESSAGE_SIZE && client->mismatches == 0){
+            dbg(TRANSPORT_CHANNEL, "node=%u fd=%u STREAM_COMPLETE bytes=%u\n", TOS_NODE_ID, client->fd, client->bytesRead);
+         }
+
+         client->used = FALSE;
+         return;
+      }
+
+      if(state != SOCK_CONNECTED || !client->started || client->closing){
+         return;
+      }
+
+
+      if(client->bytesWritten < STREAM_MESSAGE_SIZE){
+         remaining = STREAM_MESSAGE_SIZE - client->bytesWritten;
+         requested = remaining > STREAM_WRITE_SIZE ? STREAM_WRITE_SIZE : remaining;
+
+         for(i = 0; i < requested; i++){
+            writeBuffer[i] = generateMessageByte(client->tag, client->bytesWritten + i);
+         }
+
+         written = call Transport.write(client->fd, writeBuffer, requested);
+
+         if(written > 0){
+            client->bytesWritten += written;
+
+            dbg(TRANSPORT_CHANNEL, "node=%u fd=%u WRITE requested=%u " "accepted=%d total=%u\n", TOS_NODE_ID, client->fd, requested, written, client->bytesWritten);
+         }
+      }
+
+
+      received = call Transport.read(client->fd, readBuffer, sizeof(readBuffer));
+
+      if(received > 0){
+         for(i = 0; i < received; i++){
+            expected = generateMessageByte( client->tag, client->bytesRead);
+
+            if(client->bytesRead >= STREAM_MESSAGE_SIZE || readBuffer[i] != expected){
+               client->mismatches++;
+            }
+
+            client->bytesRead++;
+         }
+
+         dbg(TRANSPORT_CHANNEL, "node=%u fd=%u ECHO_READ count=%d " "total=%u mismatches=%u\n", TOS_NODE_ID, client->fd, received, client->bytesRead, client->mismatches);
+      }
+
+
+      if(client->bytesWritten == STREAM_MESSAGE_SIZE && client->bytesRead >= STREAM_MESSAGE_SIZE){
+         if(client->bytesRead == STREAM_MESSAGE_SIZE && client->mismatches == 0){
+            dbg(TRANSPORT_CHANNEL, "node=%u fd=%u ECHO_OK bytes=%u\n", TOS_NODE_ID, client->fd, client->bytesRead);
+         }
+         else{
+            dbg(TRANSPORT_CHANNEL, "node=%u fd=%u ECHO_FAILED mismatches=%u\n", TOS_NODE_ID, client->fd, client->mismatches);
+         }
+
+         if(call Transport.close(client->fd) == SUCCESS){
+            client->closing = TRUE;
+         }
+      }
+   }
+
+   void serviceServer(stream_server_t* server){
+
+      int16_t written;
+      int16_t received;
+      int16_t state;
+
+      uint8_t remaining;
+      uint8_t i;
+
+      if(!server->used){
+          return;
+      }
+
+      state = call Transport.status(server->fd);
+
+      if(state == SOCKET_ERR_BAD_FD){
+          server->used = FALSE;
+          return;
+      }
+
+      if(state == SOCK_FAILED){
+         call Transport.close(server->fd);
+         server->used = FALSE;
+         return;
+      }
+
+      if(server->pendingOffset < server->pendingLength){
+         remaining = server->pendingLength - server->pendingOffset;
+
+         written = call Transport.write(server->fd, &server->pendingEcho[server->pendingOffset], remaining);
+
+         if(written > 0){
+            server->pendingOffset += written;
+            server->bytesEchoed += written;
+
+            dbg(TRANSPORT_CHANNEL, "node=%u fd=%u ECHO_WRITE " "accepted=%d total=%u\n", TOS_NODE_ID, server->fd, written, server->bytesEchoed);
+         }
+
+         if(server->pendingOffset < server->pendingLength){
+            return;
+         }
+
+         server->pendingLength = 0;
+         server->pendingOffset = 0;
+      }
+
+
+      if(server->paused){
+         return;
+      }
+
+      received = call Transport.read(server->fd, server->pendingEcho, sizeof(server->pendingEcho));
+
+      if(received > 0){
+         server->pendingLength = received;
+         server->pendingOffset = 0;
+         server->bytesReceived += received;
+
+         dbg(TRANSPORT_CHANNEL, "node=%u fd=%u READ count=%d text=", TOS_NODE_ID, server->fd, received);
+
+         for(i = 0; i < received; i++){
+            dbg_clear(TRANSPORT_CHANNEL, "%c", server->pendingEcho[i]);
+         }
+
+         dbg_clear(TRANSPORT_CHANNEL, "\n");
+      }
+
+      else if(received == 0){
+         dbg(TRANSPORT_CHANNEL, "node=%u fd=%u SERVER_COMPLETE " "received=%u echoed=%u\n", TOS_NODE_ID, server->fd, server->bytesReceived, server->bytesEchoed);
+         call Transport.close(server->fd);
+         server->used = FALSE;
+      }
+   }
+
    event void SocketAppTimer.fired(){
+
       uint8_t i;
       int16_t fd;
-      int16_t state;
 
       if(listenerFd != SOCKET_INVALID_FD){
          for(i = 0; i < 2; i++){
-
             if(servers[i].used){
                continue;
             }
 
             fd = call Transport.accept(listenerFd);
-
-            if(fd == SOCKET_ERR_WOULD_BLOCK){
-               break;
-            }
 
             if(fd < 0){
                break;
@@ -428,30 +557,27 @@ implementation {
             servers[i].used = TRUE;
             servers[i].fd = fd;
             servers[i].paused = FALSE;
+
             servers[i].bytesReceived = 0;
+            servers[i].bytesEchoed = 0;
+
+            servers[i].pendingLength = 0;
+            servers[i].pendingOffset = 0;
 
             dbg(TRANSPORT_CHANNEL, "node=%u ACCEPT fd=%u listener=%u\n", TOS_NODE_ID, fd, listenerFd);
          }
       }
 
+
       for(i = 0; i < 2; i++){
-         if(!clients[i].used){
-            continue;
-         }
+        serviceClient(&clients[i]);
+      }
 
-         state = call Transport.status(clients[i].fd);
 
-         if(state == SOCK_CONNECTED){
-            // Future client read/write logic
-         }
-         else if(state == SOCK_FAILED){
-            dbg(TRANSPORT_CHANNEL, "node=%u CONNECTION_FAILED fd=%u\n", TOS_NODE_ID, clients[i].fd);
-            call Transport.close(clients[i].fd);
-            clients[i].used = FALSE;
-        }
+      for(i = 0; i < 2; i++){
+        serviceServer(&servers[i]);
       }
    }
-
 
    void makePack(
       pack *Package,

@@ -591,8 +591,8 @@ implementation{
             if(!allowed){
                 clearConnection(c);
                 return;
-}
-}
+            }
+
             c->remoteAddress = packet->src;
             c->localPort = seg->destPort;
             c->remotePort = seg->srcPort;
