@@ -393,6 +393,13 @@ implementation{
         dbg(TRANSPORT_CHANNEL, "node=%u LISTEN port=%u\n", TOS_NODE_ID, port);
     }
 
+    command void MidTransport.stopListen(uint8_t port){
+        if(listening && listeningPort == port){
+            listening = FALSE;
+            listeningPort = 0;
+        }
+    }
+
     command error_t MidTransport.connect(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
         connection_t* c;
 
@@ -540,6 +547,7 @@ implementation{
     void handleSegment(pack* packet, tcp_segment_t* seg){
         connection_t* c;
         uint8_t i;
+        bool allowed = TRUE;
 
         if(seg->window > TCP_BUFFER_SIZE){
             return;
@@ -577,7 +585,14 @@ implementation{
             if(c == NULL){
                 return;
             }
+            signal MidTransport.incomingConnection(
+                packet->src, seg->destPort, seg->srcPort, &allowed);
 
+            if(!allowed){
+                clearConnection(c);
+                return;
+}
+}
             c->remoteAddress = packet->src;
             c->localPort = seg->destPort;
             c->remotePort = seg->srcPort;
@@ -787,6 +802,11 @@ implementation{
 
             c->rcvNext++;
             c->peerFinReceived = TRUE;
+
+            signal MidTransport.peerClosed(
+                c->remoteAddress,
+                c->localPort,
+                c->remotePort);
 
             sendAck(c);
 

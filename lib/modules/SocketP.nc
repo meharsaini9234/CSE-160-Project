@@ -166,4 +166,306 @@ implementation {
         return SUCCESS;
     }
 
+    command int16_t Transport.accept(socket_t fd) {
+        uint8_t i;
+
+        if(!validFd(fd)) {
+            return SOCKET_ERR_BAD_FD;
+        }
+
+        if(sockets[fd].state != SOCK_LISTENING) {
+            return SOCKET_ERR_BAD_STATE;
+        }
+
+        for(i = 1; i <= MAX_NUM_OF_SOCKETS; i++) {
+            if(sockets[i].state == SOCK_READY &&
+                sockets[i].listenerFd == fd) {
+
+                sockets[i].state = SOCK_CONNECTED;
+                sockets[i].listenerFd = SOCKET_INVALID_FD;
+
+                return i;
+            }
+        }
+
+        return SOCKET_ERR_WOULD_BLOCK;
+}
+    command int16_t Transport.status(socket_t fd){
+
+        if(!validFd(fd)){
+            return SOCKET_ERR_BAD_FD;
+        }
+
+        return sockets[fd].state;
+    }
+
+    command int16_t Transport.write(
+        socket_t fd,
+        uint8_t* buff,
+        uint16_t bufflen){
+
+        uint8_t length;
+        uint8_t accepted;
+
+        if(!validFd(fd)){
+        return SOCKET_ERR_BAD_FD;
+        }
+
+        if(sockets[fd].state == SOCK_FAILED){
+        return SOCKET_ERR_CONNECTION;
+        }
+
+        if(sockets[fd].state != SOCK_CONNECTED){
+            return SOCKET_ERR_BAD_STATE;
+        }
+
+        if(bufflen == 0){
+            return 0;
+        }
+
+        if(buff == NULL){
+            return SOCKET_ERR_ADDRESS;
+        }
+
+        length = bufflen > SOCKET_BUFFER_SIZE
+                ? SOCKET_BUFFER_SIZE
+                : (uint8_t)bufflen;
+
+        accepted = call MidTransport.write(
+            sockets[fd].remoteAddress,
+            sockets[fd].localPort,
+            sockets[fd].remotePort,
+            buff,
+            length);
+
+        if(accepted == 0){
+            return SOCKET_ERR_WOULD_BLOCK;
+        }
+
+        return accepted;
+    }
+
+    command int16_t Transport.read(
+        socket_t fd,
+        uint8_t* buff,
+        uint16_t bufflen){
+
+        uint8_t length;
+        uint8_t count;
+
+        if(!validFd(fd)){
+            return SOCKET_ERR_BAD_FD;
+        }
+
+        if(sockets[fd].state != SOCK_CONNECTED &&
+            sockets[fd].state != SOCK_CLOSING &&
+            sockets[fd].state != SOCK_FAILED){
+             return SOCKET_ERR_BAD_STATE;
+        }
+
+        if(bufflen == 0){
+            return 0;
+        }
+
+        if(buff == NULL){
+            return SOCKET_ERR_ADDRESS;
+        }
+
+        length = bufflen > SOCKET_BUFFER_SIZE
+             ? SOCKET_BUFFER_SIZE
+             : (uint8_t)bufflen;
+
+        count = call MidTransport.read(
+            sockets[fd].remoteAddress,
+            sockets[fd].localPort,
+            sockets[fd].remotePort,
+            buff,
+            length);
+
+        if(count > 0){
+            return count;
+        }
+
+        if(sockets[fd].state == SOCK_FAILED){
+            return SOCKET_ERR_CONNECTION;
+        }
+
+        if(sockets[fd].peerClosed){
+            return 0;
+        }
+
+        return SOCKET_ERR_WOULD_BLOCK;
+    }
+
+    command int16_t Transport.close(socket_t fd){
+
+        if(!validFd(fd)){
+            return SOCKET_ERR_BAD_FD;
+        }
+
+        if(sockets[fd].state == SOCK_ALLOCATED ||
+            sockets[fd].state == SOCK_BOUND){
+
+            memset(&sockets[fd], 0,
+                sizeof(socket_descriptor_t));
+
+            return SUCCESS;
+        }
+
+        if(sockets[fd].state == SOCK_LISTENING){
+
+            call MidTransport.stopListen(
+                sockets[fd].localPort);
+
+            memset(&sockets[fd], 0,
+                sizeof(socket_descriptor_t));
+
+            return SUCCESS;
+        }
+
+        if(sockets[fd].state == SOCK_CONNECTED){
+
+            sockets[fd].state = SOCK_CLOSING;
+
+            call MidTransport.close(
+                sockets[fd].remoteAddress,
+                sockets[fd].localPort,
+                sockets[fd].remotePort);
+
+            return SUCCESS;
+        }
+
+        return SOCKET_ERR_BAD_STATE;
+    }
+
+
+
+    event void MidTransport.incomingConnection(
+        uint16_t remoteAddress,
+        uint8_t localPort,
+        uint8_t remotePort,
+        bool* allowed) {
+
+        socket_t listener = SOCKET_INVALID_FD;
+        socket_t freeFd = SOCKET_INVALID_FD;
+        uint8_t pending = 0;
+        uint8_t i;
+
+        for(i = 1; i <= MAX_NUM_OF_SOCKETS; i++){
+            if(sockets[i].state == SOCK_LISTENING &&
+            sockets[i].localPort == localPort){
+                listener = i;
+                break;
+            }
+        }
+
+        if(listener == SOCKET_INVALID_FD){
+            return;
+        }
+
+        for(i = 1; i <= MAX_NUM_OF_SOCKETS; i++){
+
+            if(sockets[i].listenerFd == listener &&
+            (sockets[i].state == SOCK_HANDSHAKING ||
+                sockets[i].state == SOCK_READY)){
+                pending++;
+            }
+
+            if(sockets[i].state == SOCK_FREE &&
+            freeFd == SOCKET_INVALID_FD){
+                freeFd = i;
+            }
+        }
+
+        if(!(*allowed) ||
+        pending >= sockets[listener].backlog ||
+        freeFd == SOCKET_INVALID_FD){
+            *allowed = FALSE;
+            return;
+        }
+
+        memset(&sockets[freeFd], 0, sizeof(socket_descriptor_t));
+
+        sockets[freeFd].state = SOCK_HANDSHAKING;
+        sockets[freeFd].localPort = localPort;
+        sockets[freeFd].remoteAddress = remoteAddress;
+        sockets[freeFd].remotePort = remotePort;
+        sockets[freeFd].listenerFd = listener;
+    }
+
+    event void MidTransport.connected(
+        uint16_t remoteAddress,
+        uint8_t localPort,
+        uint8_t remotePort){
+
+        socket_t fd = findSocket(
+            remoteAddress, localPort, remotePort);
+
+        if(fd == SOCKET_INVALID_FD){
+            return;
+        }
+
+        if(sockets[fd].state == SOCK_CONNECTING){
+            sockets[fd].state = SOCK_CONNECTED;
+        }
+        else if(sockets[fd].state == SOCK_HANDSHAKING){
+            sockets[fd].state = SOCK_READY;
+        }
+    }
+
+    event void MidTransport.connectionFailed(
+        uint16_t remoteAddress,
+        uint8_t localPort,
+        uint8_t remotePort){
+
+        socket_t fd = findSocket(
+            remoteAddress, localPort, remotePort);
+
+        if(fd == SOCKET_INVALID_FD){
+            return;
+        }
+
+        sockets[fd].state = SOCK_FAILED;
+    }
+
+    event void MidTransport.connectionClosed(
+        uint16_t remoteAddress,
+        uint8_t localPort,
+        uint8_t remotePort){
+
+        socket_t fd = findSocket(
+            remoteAddress, localPort, remotePort);
+
+        if(fd == SOCKET_INVALID_FD){
+            return;
+        }
+
+        memset(&sockets[fd], 0,
+            sizeof(socket_descriptor_t));
+    }
+
+    event void MidTransport.writeReady(
+        uint16_t remoteAddress,
+        uint8_t localPort,
+        uint8_t remotePort){
+    }
+
+    event void MidTransport.dataReady(
+        uint16_t remoteAddress,
+        uint8_t localPort,
+        uint8_t remotePort){
+    }
+
+    event void MidTransport.peerClosed(
+        uint16_t remoteAddress,
+        uint8_t localPort,
+        uint8_t remotePort){
+
+        socket_t fd = findSocket(
+            remoteAddress, localPort, remotePort);
+
+        if(fd != SOCKET_INVALID_FD){
+            sockets[fd].peerClosed = TRUE;
+        }
+    }
 }

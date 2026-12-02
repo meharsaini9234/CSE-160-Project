@@ -255,6 +255,13 @@ implementation {
       }
    }
 
+   event void MidTransport.incomingConnection(
+      uint16_t remoteAddress,
+      uint8_t localPort,
+      uint8_t remotePort,
+      bool* allowed) {
+      // Preserve existing Project 3 behavior.
+}
    event void MidTransport.connected(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
       if(!testActive || remoteAddress != testRemoteAddress || localPort != testLocalPort || remotePort != testRemotePort){
          return;
@@ -323,6 +330,13 @@ implementation {
          }
       }
    }
+
+   event void MidTransport.peerClosed(
+      uint16_t remoteAddress,
+      uint8_t localPort,
+      uint8_t remotePort){
+}
+
    
    task void consumeTestData(){
       uint8_t slot;

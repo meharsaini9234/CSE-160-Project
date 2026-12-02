@@ -22,4 +22,6 @@ interface Transport {
     command error_t release(socket_t fd);
 
     command int16_t listen(socket_t fd, uint8_t backlog);
+
+    command int16_t status(socket_t fd);
 }
