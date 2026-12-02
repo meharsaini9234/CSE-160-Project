@@ -13,6 +13,7 @@
 #include "includes/sendInfo.h"
 #include "includes/channels.h"
 #include "includes/transportPacket.h"
+#include "includes/socket.h"
 
 module Node {
    uses interface Boot;
@@ -28,7 +29,8 @@ module Node {
    uses interface IP;
    uses interface DVRecieve;
    
-   uses interface MidTransport;
+   uses interface Transport;
+   uses interface Timer<TMilli> as SocketAppTimer;
 }
 
 implementation {
@@ -37,68 +39,27 @@ implementation {
    pack sendPackage;
    uint16_t pingSequence = 0;
 
-   uint8_t testActive = FALSE;
-   uint8_t testEstablished = FALSE;
-
-   uint16_t testRemoteAddress = 0;
-   uint8_t testLocalPort = 0;
-   uint8_t testRemotePort = 0;
-
-   uint16_t testTransferBytes = 0;
-   uint16_t testAccepted = 0;
-
-   task void produceTestData();
-   task void consumeTestData();
+   socket_t listenerFd = SOCKET_INVALID_FD;
 
    typedef struct{
-      uint8_t used;
-      uint16_t remoteAddress;
+      bool used;
+      socket_t fd;
       uint8_t localPort;
+      uint16_t remoteAddress;
       uint8_t remotePort;
-      uint8_t paused;
-      uint16_t consumed;
-      uint8_t failed;
-      uint16_t expectedBytes;
-      uint16_t mismatches;   
-      uint8_t expectedSet;    
-   }test_receiver_t;
+      uint16_t bytesWritten;
+      uint16_t bytesRead;
+   }stream_client_t;
 
-   test_receiver_t testReceivers[2];
+   typedef struct{
+      bool used;
+      socket_t fd;
+      bool paused;
+      uint16_t bytesReceived;
+   }stream_server_t;
 
-   test_receiver_t* getTestReceiver(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
-      uint8_t i;
-
-      for(i = 0; i < 2; i++){
-         if(testReceivers[i].used && testReceivers[i].remoteAddress == remoteAddress && testReceivers[i].localPort == localPort && testReceivers[i].remotePort == remotePort){
-            return &testReceivers[i];
-         }
-      }  
-      for(i = 0; i < 2; i++){
-         if(!testReceivers[i].used){
-            testReceivers[i].used = TRUE;
-            testReceivers[i].remoteAddress = remoteAddress;
-            testReceivers[i].localPort = localPort;
-            testReceivers[i].remotePort = remotePort;
-            testReceivers[i].paused = FALSE;
-            testReceivers[i].consumed = 0; 
-            testReceivers[i].failed = FALSE;
-            testReceivers[i].expectedBytes = 0;
-            testReceivers[i].mismatches = 0;
-            testReceivers[i].expectedSet = FALSE;
-
-            return &testReceivers[i];
-         }
-      }  
-      return NULL;
-   }
-
-   void reportTestResult(test_receiver_t* r){
-      uint8_t passed;
-
-      passed = r->expectedSet && !r->failed && r->consumed == r->expectedBytes && r->mismatches == 0;
-
-      dbg(TRANSPORT_CHANNEL, "node=%u APP_TRANSFER_RESULT peer=%u " "localPort=%u remotePort=%u " "expectedSet=%u expected=%u consumed=%u " "mismatches=%u result=%s\n", TOS_NODE_ID, r->remoteAddress, r->localPort, r->remotePort, r->expectedSet, r->expectedBytes, r->consumed, r->mismatches, passed ? "PASS" : "FAIL");
-   }
+   stream_client_t clients[2];
+   stream_server_t servers[2];
 
    // Prototypes
    void makePack(
@@ -115,6 +76,7 @@ implementation {
 
    event void Boot.booted() {
       call AMControl.start();
+      call SocketAppTimer.startPeriodic(100);
 
       dbg(GENERAL_CHANNEL, "Booted\n");
    }
@@ -138,26 +100,26 @@ implementation {
 
 
    event message_t* Receive.receive(message_t* msg, void* payload, uint8_t len){
-    if(len == sizeof(pack)){
-      pack* myMsg = (pack*) payload;
+      if(len == sizeof(pack)){
+         pack* myMsg = (pack*) payload;
 
-      if(myMsg->protocol == PROTOCOL_CMD && myMsg->payload[0] == 'N' && myMsg->payload[1] == 'D'){
-         call NeighborDiscovery.receive(*myMsg);
-      }
+         if(myMsg->protocol == PROTOCOL_CMD && myMsg->payload[0] == 'N' && myMsg->payload[1] == 'D'){
+            call NeighborDiscovery.receive(*myMsg);
+         }
 
-      else if(myMsg->protocol == PROTOCOL_PING || myMsg->protocol == PROTOCOL_PINGREPLY || myMsg->protocol == PROTOCOL_TCP){
-         call IP.receive(*myMsg);
-      }
+         else if(myMsg->protocol == PROTOCOL_PING || myMsg->protocol == PROTOCOL_PINGREPLY || myMsg->protocol == PROTOCOL_TCP){
+            call IP.receive(*myMsg);
+         }
 
         // DV stuff
-      else if(myMsg->protocol == PROTOCOL_DV){
-         call DVRecieve.recieve(*myMsg);
-      }
+         else if(myMsg->protocol == PROTOCOL_DV){
+            call DVRecieve.recieve(*myMsg);
+         }
 
-      else{   
-         call Flooding.receive(*myMsg);   
+         else{   
+            call Flooding.receive(*myMsg);   
+         }
       }
-   }
 
       return msg;
    }
@@ -165,8 +127,7 @@ implementation {
 
    event void CommandHandler.ping(
       uint16_t destination,
-      uint8_t *payload
-   ) {
+      uint8_t *payload) {
 
       dbg(GENERAL_CHANNEL, "PING EVENT\n");
 
@@ -186,8 +147,7 @@ implementation {
    event void CommandHandler.pingTTL(
       uint16_t destination,
       uint8_t ttl, 
-      uint8_t *payload
-   ){
+      uint8_t *payload){
       dbg(GENERAL_CHANNEL, "PING EVENT with TTL %u\n", ttl);
 
       makePack(
@@ -226,117 +186,90 @@ implementation {
    event void CommandHandler.printDistanceVector() {}
 
    event void CommandHandler.setTestServer(uint8_t listenPort) {
-      dbg(TRANSPORT_CHANNEL, "Node %u starting TCP server on port %u\n", TOS_NODE_ID, listenPort);
-      call MidTransport.listen(listenPort);
-   }
+      int16_t fd;
+      socket_addr_t addr;
 
-   event void CommandHandler.setTestClient(uint16_t serverAddress, uint8_t srcPort, uint8_t destPort, uint16_t transferBytes){
-      if(transferBytes > TCP_MAX_TRANSFER){
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_INVALID_TRANSFER_LENGTH bytes=%u max=%u\n", TOS_NODE_ID, transferBytes, TCP_MAX_TRANSFER);
+      if(listenerFd != SOCKET_INVALID_FD){
          return;
       }
 
-      if(testActive) {
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_BUSY\n", TOS_NODE_ID);
-         return;
-      }
-      testActive = TRUE;
-      testEstablished = FALSE;   
-      testRemoteAddress = serverAddress;
-      testLocalPort = srcPort;
-      testRemotePort = destPort; 
-      testTransferBytes = transferBytes;
-      testAccepted = 0; 
-      dbg(TRANSPORT_CHANNEL, "Node %u connecting to Node %u srcPort=%u destPort=%u bytes=%u\n", TOS_NODE_ID, serverAddress, srcPort, destPort, transferBytes); 
-      if(call MidTransport.connect(serverAddress, srcPort, destPort) != SUCCESS){
-         testActive = FALSE;
-         testEstablished = FALSE;
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_CONNECT_REJECTED peer=%u\n",TOS_NODE_ID, serverAddress);
-      }
-   }
+      fd = call Transport.socket();
 
-   event void MidTransport.incomingConnection(
-      uint16_t remoteAddress,
-      uint8_t localPort,
-      uint8_t remotePort,
-      bool* allowed) {
-      // Preserve existing Project 3 behavior.
-}
-   event void MidTransport.connected(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
-      if(!testActive || remoteAddress != testRemoteAddress || localPort != testLocalPort || remotePort != testRemotePort){
-         return;
-      }
-      testEstablished = TRUE;
-      dbg(TRANSPORT_CHANNEL, "node=%u APP_CONNECTED peer=%u\n", TOS_NODE_ID, remoteAddress);
-      post produceTestData();
-   }
-
-   event void MidTransport.writeReady(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
-      if(!testActive || !testEstablished || remoteAddress != testRemoteAddress || localPort != testLocalPort || remotePort != testRemotePort){
+      if(fd < 0){
          return;
       }
 
-      if(testAccepted < testTransferBytes){
-         post produceTestData();
+      addr.addr = TOS_NODE_ID;
+      addr.port = listenPort;
+
+      if(call Transport.bind(fd, &addr) != SUCCESS){
+         call Transport.close(fd);
+         return;
       }
+
+      if(call Transport.listen(fd, 2) != SUCCESS){
+         call Transport.close(fd);
+         return;
+      }
+
+      listenerFd = fd;
+
+      dbg(TRANSPORT_CHANNEL, "node=%u LISTEN fd=%u port=%u\n", TOS_NODE_ID, listenerFd, listenPort);
    }
 
-   event void MidTransport.connectionFailed(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
+   event void CommandHandler.setTestClient(
+      uint16_t serverAddress,
+      uint8_t srcPort,
+      uint8_t destPort,
+      uint16_t transferBytes){
+
       uint8_t i;
-
-      if(remoteAddress == testRemoteAddress && localPort == testLocalPort && remotePort == testRemotePort){
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_TRANSFER_FAILED peer=%u accepted=%u expected=%u\n", TOS_NODE_ID, remoteAddress, testAccepted, testTransferBytes);
-         testActive = FALSE;
-         testEstablished = FALSE;
-      }
+      int16_t fd;
+      socket_addr_t localAddr;
+      socket_addr_t remoteAddr;
 
       for(i = 0; i < 2; i++){
-         if(testReceivers[i].used && testReceivers[i].remoteAddress == remoteAddress && testReceivers[i].localPort == localPort && testReceivers[i].remotePort == remotePort){
-            testReceivers[i].failed = TRUE;
-            dbg(TRANSPORT_CHANNEL, "node=%u APP_RECEIVER_FAILED consumed=%u\n", TOS_NODE_ID, testReceivers[i].consumed);
+         if(!clients[i].used){
+            break;
          }
       }
 
-      post consumeTestData();
-   }
-
-   event void MidTransport.dataReady(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
-      test_receiver_t* r = getTestReceiver(remoteAddress, localPort, remotePort);
-
-      if(r == NULL){
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_RECEIVER_FULL peer=%u\n", TOS_NODE_ID,remoteAddress);
-         return;
-      }
-      if(r->paused){
+      if(i == 2){
          return;
       }
 
-      post consumeTestData();
-   }
+      fd = call Transport.socket();
 
-   event void MidTransport.connectionClosed(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
-      uint8_t i;
-
-      if(remoteAddress == testRemoteAddress && localPort == testLocalPort && remotePort == testRemotePort){
-         testActive = FALSE;
-         testEstablished = FALSE;
+      if(fd < 0){
+         return;
       }
 
-      for(i = 0; i < 2; i++){
-         if(testReceivers[i].used && testReceivers[i].remoteAddress == remoteAddress && testReceivers[i].localPort == localPort && testReceivers[i].remotePort == remotePort){
-            dbg(TRANSPORT_CHANNEL, "node=%u APP_RECEIVER_CLOSED consumed=%u\n", TOS_NODE_ID, testReceivers[i].consumed);
-            reportTestResult(&testReceivers[i]);
-            testReceivers[i].used = FALSE;
-         }
+      localAddr.addr = TOS_NODE_ID;
+      localAddr.port = srcPort;
+
+      if(call Transport.bind(fd, &localAddr) != SUCCESS){
+         call Transport.close(fd);
+         return;
       }
+
+      remoteAddr.addr = serverAddress;
+      remoteAddr.port = destPort;
+
+      if(call Transport.connect(fd, &remoteAddr) != SUCCESS){
+         call Transport.close(fd);
+         return;
+      }
+
+      clients[i].used = TRUE;
+      clients[i].fd = fd;
+      clients[i].localPort = srcPort;
+      clients[i].remoteAddress = serverAddress;
+      clients[i].remotePort = destPort;
+      clients[i].bytesWritten = 0;
+      clients[i].bytesRead = 0;
+
+      dbg(TRANSPORT_CHANNEL, "node=%u CONNECT fd=%u remote=%u:%u\n",TOS_NODE_ID, fd, serverAddress, destPort);
    }
-
-   event void MidTransport.peerClosed(
-      uint16_t remoteAddress,
-      uint8_t localPort,
-      uint8_t remotePort){
-}
-
    
    task void consumeTestData(){
       uint8_t slot;
@@ -442,61 +375,82 @@ implementation {
       }
    }
 
-   event void CommandHandler.setClientClose(uint16_t serverAddress, uint8_t srcPort, uint8_t destPort){
-      dbg(TRANSPORT_CHANNEL, "Node %u requesting TCP close with Node %u\n", TOS_NODE_ID,serverAddress);
-      call MidTransport.close(serverAddress, srcPort, destPort);
+   event void CommandHandler.setClientClose(
+      uint16_t serverAddress,
+      uint8_t srcPort,
+      uint8_t destPort){
+
+      uint8_t i;
+
+      for(i = 0; i < 2; i++){
+         if(clients[i].used && clients[i].remoteAddress == serverAddress && clients[i].localPort == srcPort && clients[i].remotePort == destPort){
+            call Transport.close(clients[i].fd);
+            return;
+         }
+      }
    }
 
    event void CommandHandler.setPauseReceiver(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
-      test_receiver_t* r = getTestReceiver(remoteAddress, localPort, remotePort);
-
-      if(r == NULL){
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_PAUSE_FAILED no receiver slot\n", TOS_NODE_ID);
-         return;
-      }
-      r->paused = TRUE;
-      dbg(TRANSPORT_CHANNEL, "node=%u APP_PAUSED peer=%u localPort=%u remotePort=%u\n", TOS_NODE_ID, remoteAddress, localPort, remotePort);
    }
 
    event void CommandHandler.setResumeReceiver(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
-      test_receiver_t* r = getTestReceiver(remoteAddress, localPort, remotePort);
-      if(r == NULL){
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_RESUME_FAILED no receiver slot\n", TOS_NODE_ID);
-        return;
-      }
-      r->paused = FALSE;
-      dbg(TRANSPORT_CHANNEL, "node=%u APP_RESUMED peer=%u localPort=%u remotePort=%u\n", TOS_NODE_ID, remoteAddress, localPort, remotePort);
-      post consumeTestData();
    }
 
    event void CommandHandler.setExpectTransfer(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort, uint16_t expectedBytes){
-      test_receiver_t* r;
-      if(expectedBytes > TCP_MAX_TRANSFER){
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_INVALID_EXPECTED_LENGTH bytes=%u max=%u\n", TOS_NODE_ID, expectedBytes, TCP_MAX_TRANSFER);
-         return;
-      }
-
-      r = getTestReceiver(remoteAddress, localPort, remotePort);
-
-      if(r == NULL){
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_EXPECT_FAILED no receiver slot\n", TOS_NODE_ID);
-         return;
-      }
-
-      if(r->expectedSet || r->consumed != 0 || r->failed){
-         dbg(TRANSPORT_CHANNEL, "node=%u APP_EXPECT_REJECTED\n", TOS_NODE_ID);
-         return;
-      }
-
-      r->expectedBytes = expectedBytes;
-      r->expectedSet = TRUE;
-
-      dbg(TRANSPORT_CHANNEL, "node=%u APP_EXPECT_TRANSFER peer=%u expected=%u\n", TOS_NODE_ID, remoteAddress, expectedBytes);
    }
 
    event void CommandHandler.setAppServer() {}
 
    event void CommandHandler.setAppClient() {}
+
+   event void SocketAppTimer.fired(){
+      uint8_t i;
+      int16_t fd;
+      int16_t state;
+
+      if(listenerFd != SOCKET_INVALID_FD){
+         for(i = 0; i < 2; i++){
+
+            if(servers[i].used){
+               continue;
+            }
+
+            fd = call Transport.accept(listenerFd);
+
+            if(fd == SOCKET_ERR_WOULD_BLOCK){
+               break;
+            }
+
+            if(fd < 0){
+               break;
+            }
+
+            servers[i].used = TRUE;
+            servers[i].fd = fd;
+            servers[i].paused = FALSE;
+            servers[i].bytesReceived = 0;
+
+            dbg(TRANSPORT_CHANNEL, "node=%u ACCEPT fd=%u listener=%u\n", TOS_NODE_ID, fd, listenerFd);
+         }
+      }
+
+      for(i = 0; i < 2; i++){
+         if(!clients[i].used){
+            continue;
+         }
+
+         state = call Transport.status(clients[i].fd);
+
+         if(state == SOCK_CONNECTED){
+            // Future client read/write logic
+         }
+         else if(state == SOCK_FAILED){
+            dbg(TRANSPORT_CHANNEL, "node=%u CONNECTION_FAILED fd=%u\n", TOS_NODE_ID, clients[i].fd);
+            call Transport.close(clients[i].fd);
+            clients[i].used = FALSE;
+        }
+      }
+   }
 
 
    void makePack(
@@ -507,8 +461,7 @@ implementation {
       uint16_t protocol,
       uint16_t seq,
       uint8_t *payload,
-      uint8_t length
-   ) {
+      uint8_t length) {
 
       Package->src = src;
       Package->dest = dest;

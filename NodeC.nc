@@ -43,5 +43,13 @@ implementation {
     IPC.Routing -> DistanceVectorC.Routing;
 
     components TransportC;
-    Node.MidTransport -> TransportC.MidTransport;
+    components SocketP;
+
+    components new TimerMilliC() as SocketAppTimer;
+
+    Node.Transport -> SocketP.Transport;
+
+    SocketP.MidTransport -> TransportC.MidTransport;
+
+    Node.SocketAppTimer -> SocketAppTimer;
 }
