@@ -9,4 +9,13 @@ interface MidTransport{
     event void dataReady(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort);
     event void connectionFailed(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort);
     event void connectionClosed(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort);
+    event void incomingConnection(uint16_t remoteAddress,
+                              uint8_t localPort,
+                              uint8_t remotePort,
+                              bool* allowed);
+    event void peerClosed(uint16_t remoteAddress,
+                      uint8_t localPort,
+                      uint8_t remotePort);
+
+    command void stopListen(uint8_t port);
 }

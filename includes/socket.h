@@ -53,4 +53,41 @@ typedef struct socket_store_t{
     uint8_t effectiveWindow;
 }socket_store_t;
 
+// Project 4 socket return codes.
+enum {
+    SOCKET_INVALID_FD = 0,
+    SOCKET_ERR_WOULD_BLOCK = -1,
+    SOCKET_ERR_BAD_FD = -2,
+    SOCKET_ERR_BAD_STATE = -3,
+    SOCKET_ERR_ADDRESS = -4,
+    SOCKET_ERR_ADDRESS_IN_USE = -5,
+    SOCKET_ERR_NO_RESOURCES = -6,
+    SOCKET_ERR_CONNECTION = -7
+};
+
+// Project 4 descriptor states.
+enum {
+    SOCK_FREE = 0,
+    SOCK_ALLOCATED,
+    SOCK_BOUND,
+    SOCK_LISTENING,
+    SOCK_CONNECTING,
+    SOCK_HANDSHAKING,
+    SOCK_READY,
+    SOCK_CONNECTED,
+    SOCK_CLOSING,
+    SOCK_FAILED
+};
+
+// Lightweight descriptor referencing a transport connection.
+typedef struct socket_descriptor {
+    uint8_t state;
+    uint8_t localPort;
+    uint16_t remoteAddress;
+    uint8_t remotePort;
+    socket_t listenerFd;
+    uint8_t backlog;
+    uint8_t peerClosed;
+} socket_descriptor_t;
+
 #endif
