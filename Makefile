@@ -1,4 +1,5 @@
 COMPONENT=NodeC
+#CFLAGS += -DPROJECT4_API_TEST
 
 
 INCLUDE=-IdataStructures

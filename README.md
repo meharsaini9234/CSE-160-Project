@@ -404,3 +404,255 @@ The implementation uses fixed-size buffers, a maximum of two
 connection records per node, and a bounded 16-bit sequence
 number range. It uses a fixed sender window rather than
 dynamic congestion-window adjustment.
+
+---
+
+# Project 4 - Streams, Sockets, and Concurrent Connections
+
+## Overview
+
+For Project 4, we added a socket interface to our Project 3
+transport implementation. We also implemented a client and
+server application that sends and echoes text messages.
+
+Multiple connections can run at the same time, and each
+connection keeps track of its own data and state.
+
+## Main Files
+
+- SocketP.nc - Socket implementation.
+- Transport.nc - Socket interface.
+- TransportP.nc - Reliable transport.
+- MidTransport.nc - Internal transport interface.
+- socket.h - Socket states and error codes.
+- Node.nc - Client and server application.
+- NodeC.nc - Component wiring.
+- TestSim.py - Simulation commands.
+
+## Socket Functions
+
+| Function | Description |
+|---|---|
+| socket() | Creates a socket |
+| bind(fd, addr) | Assigns an address and port |
+| listen(fd, backlog) | Listens for connections |
+| accept(fd) | Accepts an incoming connection |
+| connect(fd, addr) | Starts a connection |
+| write(fd, buffer, length) | Sends bytes |
+| read(fd, buffer, length) | Reads bytes |
+| close(fd) | Closes a socket |
+| status(fd) | Checks the socket state |
+| getPeer(fd, addr) | Gets the remote address and port |
+
+Each accepted connection has its own descriptor but shares
+the server's listening port. Connections are identified by
+their local and remote addresses and ports.
+
+## Error Codes
+
+| Error | Value |
+|---|---:|
+| SOCKET_ERR_WOULD_BLOCK | -1 |
+| SOCKET_ERR_BAD_FD | -2 |
+| SOCKET_ERR_BAD_STATE | -3 |
+| SOCKET_ERR_ADDRESS | -4 |
+| SOCKET_ERR_ADDRESS_IN_USE | -5 |
+| SOCKET_ERR_NO_RESOURCES | -6 |
+| SOCKET_ERR_CONNECTION | -7 |
+
+If no data is available on an open connection, read returns
+WOULD_BLOCK. A positive-length read returns 0 at EOF.
+
+## Constants
+
+| Parameter | Value |
+|---|---:|
+| Maximum socket descriptors | 10 |
+| Maximum connections per node | 2 |
+| Maximum listener backlog | 2 |
+| Send buffer | 128 bytes |
+| Receive buffer | 128 bytes |
+| Write chunk | 31 bytes |
+| Read chunk | 7 bytes |
+| Pending echo buffer | 7 bytes |
+| Packet size | 28 bytes |
+| Data per packet | 11 bytes |
+
+## Echo Application
+
+Each client sends a 256-byte message with a tag at the
+beginning, repeating alphabet characters, and a newline
+at the end.
+
+Example:
+
+    [A]ABCDEFGHIJKLMNOPQRSTUVWXYZ...
+
+The message contains 3 tag bytes, 252 alphabet characters,
+and 1 newline. The alphabet characters are generated using:
+
+    'A' + ((offset - 3) % 26)
+
+The client generates the message in chunks instead of
+storing the entire message in a buffer.
+
+The server echoes the bytes back to the client. The client
+checks that the received bytes match the original message.
+
+For partial writes, the client keeps track of how many bytes
+were accepted and continues from that offset. A timer is
+used to service both connections.
+
+## Build Instructions
+
+```bash
+make clean
+make micaz sim
+```
+
+## Topology
+
+We used project4_branch.topo for the concurrent tests.
+
+    1 --- 2 --- 3
+          |
+          4
+
+The basic test uses dv_line4.topo. All Project 4 tests
+use no_noise.txt.
+
+## Simulation Commands
+
+```python
+s.cmdStreamServer(node, port)
+s.cmdStreamClient(node, localPort, serverNode, serverPort, tag)
+s.cmdStreamStart(node, localPort)
+s.cmdStreamKeepOpen(node, localPort)
+s.cmdStreamSendAgain(node, localPort, tag)
+s.cmdPauseReceiver(receiverAddress, clientAddress, clientPort, serverPort)
+s.cmdResumeReceiver(receiverAddress, clientAddress, clientPort, serverPort)
+```
+
+Both connections are established before starting the
+message transfers.
+
+## Running the Tests
+
+```bash
+python tests/test4_routing.py
+python tests/test4_basic.py
+python tests/test4_scenario_a.py
+python tests/test4_scenario_b.py
+python tests/test4_scenario_c.py
+python tests/test4_slow_consumer.py
+python tests/test4_close_isolation.py
+python tests/test4_reuse.py
+```
+
+## Concurrent Connection Tests
+
+| Scenario | Connection A | Connection B |
+|---|---|---|
+| A | 1:10 -> 3:41 | 1:11 -> 3:41 |
+| B | 1:10 -> 3:41 | 1:11 -> 4:41 |
+| C | 1:10 -> 3:41 | 4:10 -> 3:41 |
+
+All three scenarios successfully echoed 256 bytes on
+each connection with zero mismatches.
+
+## Test Results
+
+| Test | Result |
+|---|---|
+| Routing | PASS |
+| Basic echo | PASS |
+| Scenario A | PASS |
+| Scenario B | PASS |
+| Scenario C | PASS |
+| Partial writes | PASS |
+| Concurrent transfers | PASS |
+| Slow consumer | PASS |
+| Close isolation | PASS |
+| Socket reuse | PASS |
+| Invalid descriptor | PASS |
+| Duplicate bind | PASS |
+| Descriptor exhaustion | PASS |
+| EOF detection | PASS |
+| Final build | PASS |
+
+### Partial Writes
+
+We observed partial writes during Scenario A.
+
+```text
+PARTIAL_WRITE tag=A requested=31 accepted=4 remaining=27
+```
+
+The remaining bytes were sent successfully.
+
+### Concurrent Transfers
+
+The server read from both sockets before either transfer
+finished.
+
+```text
+node=3 fd=2 READ count=2 text=KL
+node=3 fd=3 READ count=7 text=[B]ABCD
+```
+
+### Slow Consumer
+
+We paused reads on one server socket. The other connection
+finished while the first was paused. After resuming reads,
+the first connection also finished successfully.
+
+### Close Isolation and Reuse
+
+We closed one connection while keeping the other open.
+The open connection successfully echoed another 32-byte
+message.
+
+We also established a new connection using the original
+client port without restarting the server.
+
+### API Tests
+
+We added an optional PROJECT4_API_TEST flag in the Makefile.
+
+To run the API tests, uncomment the flag and rebuild:
+
+```bash
+make clean
+make micaz sim
+python tests/test4_basic.py
+```
+
+Results:
+
+```text
+API_TEST BAD_FD result=-2 expected=-2
+API_TEST EXHAUSTION result=-6 expected=-6
+API_TEST FIRST_BIND result=0 expected=0
+API_TEST DUPLICATE_BIND result=-5 expected=-5
+```
+
+All 10 descriptors were allocated successfully. The normal
+echo test also passed after releasing them.
+
+Comment out the flag and rebuild after testing.
+
+## Limitations
+
+The implementation supports two transport connections
+per node and uses fixed-size buffers.
+
+Our first Scenario B test reached the retry limit.
+Increasing the delay between the stream-start commands
+allowed both connections to finish. We did not determine
+the exact cause of the first failure.
+
+Routing was tested separately using the same topology.
+
+The Project 3 results above are from before the Project 4
+changes.
+

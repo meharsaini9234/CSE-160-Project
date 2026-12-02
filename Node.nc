@@ -126,11 +126,56 @@ implementation {
       uint8_t length
    );
 
+   #ifdef PROJECT4_API_TEST
+   void testSocketAPI() {
+      int16_t fds[MAX_NUM_OF_SOCKETS];
+      int16_t result;
+      uint8_t i;
+      socket_addr_t addr;
 
+      result = call Transport.close(0);
+      dbg(APP_CHANNEL, "API_TEST BAD_FD result=%d expected=%d\n",
+         result, SOCKET_ERR_BAD_FD);
+
+      for(i = 0; i < MAX_NUM_OF_SOCKETS; i++) {
+         fds[i] = call Transport.socket();
+         dbg(APP_CHANNEL, "API_TEST ALLOC index=%u fd=%d\n",
+            i, fds[i]);
+      }
+
+      result = call Transport.socket();
+      dbg(APP_CHANNEL, "API_TEST EXHAUSTION result=%d expected=%d\n",
+         result, SOCKET_ERR_NO_RESOURCES);
+
+      addr.addr = TOS_NODE_ID;
+      addr.port = 50;
+
+      result = call Transport.bind(fds[0], &addr);
+      dbg(APP_CHANNEL, "API_TEST FIRST_BIND result=%d expected=0\n",
+         result);
+
+      result = call Transport.bind(fds[1], &addr);
+      dbg(APP_CHANNEL, "API_TEST DUPLICATE_BIND result=%d expected=%d\n",
+         result, SOCKET_ERR_ADDRESS_IN_USE);
+
+      for(i = 0; i < MAX_NUM_OF_SOCKETS; i++) {
+         if(fds[i] > 0) {
+               call Transport.close(fds[i]);
+         }
+      }
+   }
+   #endif
+   
    event void Boot.booted() {
+
+   #ifdef PROJECT4_API_TEST
+      if(TOS_NODE_ID == 1) {
+         testSocketAPI();
+      }
+   #endif
+
       call AMControl.start();
       call SocketAppTimer.startPeriodic(100);
-
       dbg(GENERAL_CHANNEL, "Booted\n");
    }
 
