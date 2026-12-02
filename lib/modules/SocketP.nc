@@ -201,6 +201,25 @@ implementation {
         return sockets[fd].state;
     }
 
+    command int16_t Transport.getPeer(socket_t fd, socket_addr_t* addr){
+        if(!validFd(fd)){
+            return SOCKET_ERR_BAD_FD;
+        }
+
+        if(addr == NULL){
+            return SOCKET_ERR_ADDRESS;
+        }
+
+        if(sockets[fd].state != SOCK_CONNECTED && sockets[fd].state != SOCK_CLOSING && sockets[fd].state != SOCK_CLOSED){
+            return SOCKET_ERR_BAD_STATE;
+        }
+
+        addr->addr = sockets[fd].remoteAddress;
+        addr->port = sockets[fd].remotePort;
+
+        return SUCCESS;
+    }
+
     command int16_t Transport.write(
         socket_t fd,
         uint8_t* buff,

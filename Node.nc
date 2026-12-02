@@ -43,6 +43,7 @@ implementation {
    uint16_t pingSequence = 0;
 
    socket_t listenerFd = SOCKET_INVALID_FD;
+   uint8_t listenerPort = 0;
 
    typedef struct{
       bool used;
@@ -68,6 +69,10 @@ implementation {
       bool used;
       socket_t fd;
       bool paused;
+
+       uint16_t remoteAddress;
+      uint8_t localPort;
+      uint8_t remotePort;
 
       uint16_t bytesReceived;
       uint16_t bytesEchoed;
@@ -254,6 +259,7 @@ implementation {
       }
 
       listenerFd = fd;
+      listenerPort = listenPort;
 
       dbg(TRANSPORT_CHANNEL, "node=%u LISTEN fd=%u port=%u\n", TOS_NODE_ID, listenerFd, listenPort);
    }
@@ -359,10 +365,44 @@ implementation {
       }
    }
 
-   event void CommandHandler.setPauseReceiver(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
+   stream_server_t* findServerConnection(
+      uint16_t remoteAddress,
+      uint8_t localPort,
+      uint8_t remotePort){
+   
+      uint8_t i;
+
+      for(i = 0; i < 2; i++){
+         if(servers[i].used && servers[i].remoteAddress == remoteAddress && servers[i].localPort == localPort && servers[i].remotePort == remotePort){
+            return &servers[i];
+         }
+      }
+
+      return NULL;
    }
 
-   event void CommandHandler.setResumeReceiver(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
+   event void CommandHandler.setPauseReceiver(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
+      stream_server_t* server;
+      server = findServerConnection(remoteAddress, localPort,remotePort);
+
+      if(server == NULL || server->closing){
+        dbg(TRANSPORT_CHANNEL, "node=%u PAUSE_FAILED " "peer=%u localPort=%u remotePort=%u\n", TOS_NODE_ID, remoteAddress, localPort, remotePort);
+        return;
+      }
+
+      server->paused = TRUE;
+      dbg(TRANSPORT_CHANNEL, "node=%u fd=%u APP_PAUSED " "local=%u:%u remote=%u:%u\n", TOS_NODE_ID, server->fd, TOS_NODE_ID, server->localPort, server->remoteAddress, server->remotePort);
+   }
+
+   event void CommandHandler.setResumeReceiver(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){ 
+      stream_server_t* server;   
+      server = findServerConnection(remoteAddress, localPort, remotePort);  
+      if(server == NULL || server->closing){ 
+         dbg(TRANSPORT_CHANNEL, "node=%u RESUME_FAILED " "peer=%u localPort=%u remotePort=%u\n", TOS_NODE_ID, remoteAddress, localPort, remotePort); 
+         return;
+         }  
+      server->paused = FALSE; 
+      dbg(TRANSPORT_CHANNEL, "node=%u fd=%u APP_RESUMED " "local=%u:%u remote=%u:%u\n", TOS_NODE_ID, server->fd, TOS_NODE_ID, server->localPort, server->remoteAddress, server->remotePort);
    }
 
    event void CommandHandler.setExpectTransfer(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort, uint16_t expectedBytes){
@@ -501,7 +541,7 @@ implementation {
 
 
       if(client->bytesWritten == STREAM_MESSAGE_SIZE && client->bytesRead >= STREAM_MESSAGE_SIZE){
-         if(client->bytesRead == STREAM_MESSAGE_SIZE && client->mismatches == 0){
+         if(client->bytesRead == STREAM_MESSAGE_SIZE && client->mismatches == 0 &&!client->ioFailed){
             dbg(TRANSPORT_CHANNEL, "node=%u fd=%u ECHO_OK bytes=%u\n", TOS_NODE_ID, client->fd, client->bytesRead);
          }
          else{
@@ -616,6 +656,8 @@ implementation {
    event void SocketAppTimer.fired(){
       uint8_t i;
       int16_t fd;
+      socket_addr_t peerAddr;
+
 
       if(listenerFd != SOCKET_INVALID_FD){
          for(i = 0; i < 2; i++){
@@ -629,8 +671,18 @@ implementation {
                break;
             }
 
+            if(call Transport.getPeer(fd, &peerAddr) != SUCCESS){
+               call Transport.close(fd);
+               continue;
+            }
+
             servers[i].used = TRUE;
             servers[i].fd = fd;
+
+            servers[i].remoteAddress = peerAddr.addr;
+            servers[i].remotePort = peerAddr.port;
+            servers[i].localPort = listenerPort;
+
             servers[i].paused = FALSE;
             servers[i].closing = FALSE;
             servers[i].ioFailed = FALSE;
@@ -642,9 +694,15 @@ implementation {
             servers[i].pendingOffset = 0;
 
             dbg(TRANSPORT_CHANNEL, "node=%u ACCEPT fd=%u listener=%u\n", TOS_NODE_ID, fd, listenerFd);
+
+            for(i = 0; i < 2; i++){
+               serviceClient(&clients[i]);
+            }
+            for(i = 0; i < 2; i++){
+               serviceServer(&servers[i]);
+            }
          }
       }
-
 
       for(i = 0; i < 2; i++){
         serviceClient(&clients[i]);
