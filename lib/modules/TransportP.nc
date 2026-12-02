@@ -128,15 +128,21 @@ implementation{
     }
 
     void releaseConnection(connection_t* c){
+
         uint16_t remoteAddress = c->remoteAddress;
         uint8_t localPort = c->localPort;
         uint8_t remotePort = c->remotePort;
+
         uint8_t failed = c->state == ST_FAILED;
 
-        dbg(TRANSPORT_CHANNEL, "t=%lu node=%u conn=%u:%u->%u:%u CONNECTION_RELEASED state=%u failed=%u accepted=%u acknowledged=%u received=%u unread=%u\n", (unsigned long)call RetryTimer.getNow(), TOS_NODE_ID, TOS_NODE_ID, localPort, remoteAddress, remotePort, c->state, failed, c->sendEnd, c->sendBase, c->receivedTotal, c->recvLength);
+        dbg(TRANSPORT_CHANNEL, "node=%u CONNECTION_RELEASED " "peer=%u localPort=%u remotePort=%u " "failed=%u accepted=%u acknowledged=%u " "received=%u unread=%u\n", TOS_NODE_ID, remoteAddress, localPort, remotePort, failed, c->sendEnd, c->sendBase, c->receivedTotal, c->recvLength);
+
         clearConnection(c);
 
-        if(!failed){
+        if(failed){
+            signal MidTransport.failedReleased(remoteAddress, localPort, remotePort);
+        }
+        else{
             signal MidTransport.connectionClosed(remoteAddress, localPort, remotePort);
         }
     }
@@ -544,6 +550,27 @@ implementation{
         sendNextData(c);
     } 
 
+    command void MidTransport.abort(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
+        connection_t* c;
+
+        c = findConnection(
+        remoteAddress,
+        localPort,
+        remotePort);
+
+        if(c == NULL){
+            return;
+        }
+
+        c->recvLength = 0;
+
+        if(c->state != ST_FAILED){
+            failConnection(c);
+        }
+
+        dbg(TRANSPORT_CHANNEL, "node=%u CONNECTION_ABORTED " "peer=%u localPort=%u remotePort=%u\n", TOS_NODE_ID, remoteAddress, localPort, remotePort);
+    }
+
     void handleSegment(pack* packet, tcp_segment_t* seg){
         connection_t* c;
         uint8_t i;
@@ -695,7 +722,7 @@ implementation{
             }
             else{
                 dbg(TRANSPORT_CHANNEL, "t=%lu node=%u conn=%u:%u->%u:%u DATA_DISCARDED state=%u reason=%s seq=%u expected=%u len=%u freeSpace=%u\n", (unsigned long)call RetryTimer.getNow(), TOS_NODE_ID, TOS_NODE_ID, c->localPort, c->remoteAddress, c->remotePort, c->state, seg->seq < c->rcvNext ? "DUPLICATE" : seg->seq > c->rcvNext ? "OUT_OF_ORDER" : seg->length > TCP_BUFFER_SIZE - c->recvLength ?     "BUFFER_FULL" : "SEQUENCE_LIMIT", seg->seq, c->rcvNext, seg->length, TCP_BUFFER_SIZE - c->recvLength);
-}
+            }
             sendAck(c);
             return;
         }

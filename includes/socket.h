@@ -76,7 +76,8 @@ enum {
     SOCK_READY,
     SOCK_CONNECTED,
     SOCK_CLOSING,
-    SOCK_FAILED
+    SOCK_FAILED,
+    SOCK_CLOSED
 };
 
 // Lightweight descriptor referencing a transport connection.
@@ -88,6 +89,8 @@ typedef struct socket_descriptor {
     socket_t listenerFd;
     uint8_t backlog;
     uint8_t peerClosed;
+    bool transportReleased;
+    bool autoRelease;
 } socket_descriptor_t;
 
 #endif
