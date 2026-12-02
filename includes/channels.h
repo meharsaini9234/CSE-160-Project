@@ -16,6 +16,10 @@ char ROUTING_CHANNEL[]="routing";
 // Project 3
 char TRANSPORT_CHANNEL[]="Project3TGen";
 
+// Project 4
+char SOCKET_CHANNEL[]="Project4Socket";
+char APP_CHANNEL[]="Project4App";
+
 // Personal Debuggin Channels for some of the additional models implemented.
 char HASHMAP_CHANNEL[]="hashmap";
 #endif

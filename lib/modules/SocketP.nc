@@ -12,7 +12,7 @@ implementation {
     socket_descriptor_t sockets[MAX_NUM_OF_SOCKETS + 1];
 
     void clearSocket(socket_t fd){
-        dbg(TRANSPORT_CHANNEL, "node=%u fd=%u SOCKET_RELEASED\n", TOS_NODE_ID, fd);
+        dbg(SOCKET_CHANNEL, "node=%u fd=%u SOCKET_RELEASED\n", TOS_NODE_ID, fd);
         memset(&sockets[fd], 0, sizeof(socket_descriptor_t));
     }
 
@@ -51,18 +51,17 @@ implementation {
 
         for(i = 1; i <= MAX_NUM_OF_SOCKETS; i++) {
             if(sockets[i].state == SOCK_FREE) {
-                memset(&sockets[i], 0,
-                   sizeof(socket_descriptor_t));
+                memset(&sockets[i], 0, sizeof(socket_descriptor_t));
                 sockets[i].state = SOCK_ALLOCATED;
-                 return i;
+                dbg(SOCKET_CHANNEL, "node=%u fd=%u SOCKET_ALLOCATED\n", TOS_NODE_ID, i);
+                return i;
+            }
         }
+
+        return SOCKET_ERR_NO_RESOURCES;
     }
 
-    return SOCKET_ERR_NO_RESOURCES;
-}
-
-    command int16_t Transport.bind(socket_t fd,
-                               socket_addr_t* addr) {
+    command int16_t Transport.bind(socket_t fd, socket_addr_t* addr) {
 
         if(!validFd(fd)) {
         return SOCKET_ERR_BAD_FD;
@@ -86,11 +85,12 @@ implementation {
         sockets[fd].localPort = addr->port;
         sockets[fd].state = SOCK_BOUND;
 
+        dbg(SOCKET_CHANNEL, "node=%u fd=%u BIND local=%u:%u\n", TOS_NODE_ID, fd, TOS_NODE_ID, sockets[fd].localPort);
+
         return SUCCESS;
     }
 
-    command int16_t Transport.listen(socket_t fd,
-                                 uint8_t backlog) {
+    command int16_t Transport.listen(socket_t fd, uint8_t backlog) {
         uint8_t i;
 
         if(!validFd(fd)) {
@@ -115,6 +115,7 @@ implementation {
         sockets[fd].state = SOCK_LISTENING;
 
         call MidTransport.listen(sockets[fd].localPort);
+        dbg(SOCKET_CHANNEL, "node=%u fd=%u LISTEN local=%u:%u backlog=%u\n", TOS_NODE_ID, fd, TOS_NODE_ID, sockets[fd].localPort, sockets[fd].backlog);
 
         return SUCCESS;
     }
@@ -184,6 +185,8 @@ implementation {
                     sockets[i].state = SOCK_CONNECTED;
                 }
                 sockets[i].listenerFd = SOCKET_INVALID_FD;
+
+                dbg(SOCKET_CHANNEL, "node=%u fd=%u ACCEPT local=%u:%u remote=%u:%u\n", TOS_NODE_ID, i, TOS_NODE_ID, sockets[i].localPort, sockets[i].remoteAddress, sockets[i].remotePort);
 
                 return i;
             }
@@ -312,6 +315,7 @@ implementation {
         }
 
         if(sockets[fd].peerClosed){
+            dbg(SOCKET_CHANNEL, "node=%u fd=%u EOF local=%u:%u remote=%u:%u\n", TOS_NODE_ID, fd, TOS_NODE_ID, sockets[fd].localPort, sockets[fd].remoteAddress, sockets[fd].remotePort);
             return 0;
         }
 
@@ -384,7 +388,7 @@ implementation {
 
             call MidTransport.close(sockets[fd].remoteAddress, sockets[fd].localPort, sockets[fd].remotePort);
 
-            dbg(TRANSPORT_CHANNEL, "node=%u fd=%u SOCKET_CLOSING\n", TOS_NODE_ID, fd);
+            dbg(SOCKET_CHANNEL, "node=%u fd=%u SOCKET_CLOSING\n", TOS_NODE_ID, fd);
 
             return SUCCESS;
         }
@@ -468,6 +472,8 @@ implementation {
         else if(sockets[fd].state == SOCK_HANDSHAKING){
             sockets[fd].state = SOCK_READY;
         }
+
+        dbg(SOCKET_CHANNEL, "node=%u fd=%u CONNECTED local=%u:%u remote=%u:%u state=%u\n", TOS_NODE_ID, fd, TOS_NODE_ID, localPort, remoteAddress, remotePort, sockets[fd].state);
     }
 
     event void MidTransport.connectionFailed(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){
@@ -484,7 +490,7 @@ implementation {
 
         sockets[fd].state = SOCK_FAILED;
 
-        dbg(TRANSPORT_CHANNEL, "node=%u fd=%u SOCKET_FAILED\n", TOS_NODE_ID, fd);
+        dbg(SOCKET_CHANNEL, "node=%u fd=%u SOCKET_FAILED\n", TOS_NODE_ID, fd);
 
         if(sockets[fd].autoRelease){
             call MidTransport.abort(remoteAddress, localPort, remotePort);
@@ -510,7 +516,7 @@ implementation {
             sockets[fd].state = SOCK_CLOSED;
         }
 
-        dbg(TRANSPORT_CHANNEL, "node=%u fd=%u SOCKET_CLOSED\n", TOS_NODE_ID, fd);
+        dbg(SOCKET_CHANNEL, "node=%u fd=%u SOCKET_CLOSED\n", TOS_NODE_ID, fd);
     }
 
     event void MidTransport.failedReleased(uint16_t remoteAddress, uint8_t localPort, uint8_t remotePort){

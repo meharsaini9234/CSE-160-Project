@@ -40,6 +40,10 @@ class TestSim:
     # Project 3
     TRANSPORT_CHANNEL="Project3TGen";
 
+    # Project 4
+    SOCKET_CHANNEL = "Project4Socket"
+    APP_CHANNEL = "Project4App"
+
     # Personal Debuggin Channels for some of the additional models implemented.
     HASHMAP_CHANNEL="hashmap";
 
