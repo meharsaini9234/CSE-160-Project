@@ -22,6 +22,8 @@ class TestSim:
     CMD_EXPECT_TRANSFER = 12
     CMD_STREAM_CLIENT = 13
     CMD_STREAM_START = 14
+    CMD_STREAM_KEEP_OPEN = 15
+    CMD_STREAM_SEND_AGAIN = 16
     TCP_MAX_TRANSFER = 65033
 
     # CHANNELS - see includes/channels.h
@@ -206,6 +208,20 @@ class TestSim:
         if not (1 <= localPort <= 254):
             raise ValueError("Invalid local port")
         self.sendCMD(self.CMD_STREAM_START, node,chr(localPort))
+
+    def cmdStreamKeepOpen(self, node, localPort):
+        if not (1 <= localPort <= 254):
+            raise ValueError("Invalid local port")
+        self.sendCMD(self.CMD_STREAM_KEEP_OPEN, node, chr(localPort))
+
+
+    def cmdStreamSendAgain(self, node, localPort, tag):
+        if not (1 <= localPort <= 254):
+            raise ValueError("Invalid local port")
+        if len(tag) != 1 or not (32 <= ord(tag) <= 126):
+            raise ValueError("Invalid tag")
+        payload = chr(localPort) + tag
+        self.sendCMD(self.CMD_STREAM_SEND_AGAIN, node, payload)
 
 def main():
     s = TestSim()

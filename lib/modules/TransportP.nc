@@ -742,12 +742,12 @@ implementation{
                     return;
                 }
 
-                c->peerWindow = seg->window;
-                c->probeRetries = 0;
-
                 if(c->peerWindow != seg->window){
                     dbg(TRANSPORT_CHANNEL, "t=%lu node=%u conn=%u:%u->%u:%u WINDOW_UPDATE state=%u oldWnd=%u newWnd=%u\n", (unsigned long)call RetryTimer.getNow(), TOS_NODE_ID, TOS_NODE_ID, c->localPort, c->remoteAddress, c->remotePort, c->state, c->peerWindow, seg->window);
                 }
+                
+                c->peerWindow = seg->window;
+                c->probeRetries = 0;
 
                 if(ackedOffset > c->sendBase){
 

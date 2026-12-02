@@ -113,6 +113,17 @@ implementation{
                 signal CommandHandler.setStreamStart(buff[0]);
                 break;
 
+            case CMD_STREAM_KEEP_OPEN:
+                dbg(COMMAND_CHANNEL, "Command Type: Stream Keep Open\n");
+                signal CommandHandler.setStreamKeepOpen(buff[0]);
+                break;
+
+
+            case CMD_STREAM_SEND_AGAIN:
+                dbg(COMMAND_CHANNEL, "Command Type: Stream Send Again\n");
+                signal CommandHandler.setStreamSendAgain(buff[0],buff[1]);
+                break;
+
             default:
                 dbg(COMMAND_CHANNEL, "CMD_ERROR: \"%d\" does not match any known commands.\n", msg->id);
                 break;
